@@ -1,0 +1,491 @@
+{
+  "uid": "afi-uc3-memory-leak",
+  "title": "AFI UC3 - Memory Leak in inventory (scenario 2, no AppD)",
+  "tags": [
+    "afi",
+    "uc3",
+    "memory-leak"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "Pool overload dashboard",
+      "type": "link",
+      "url": "/d/afi-uc3-pool-overload"
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Inventory heap used, % of max (early-detection signal)",
+      "description": "The leak's first and, until the cliff, only visible symptom. Users see nothing yet. Proposed AppD health rule on inventory heap utilization: Warning at 75 %, Critical at 85 %. `memleak.sh run` settles at ~85 % (150 MB cap).",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 75
+              },
+              {
+                "color": "red",
+                "value": 85
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "100 * sum(jvm_memory_used_bytes{job=\"inventory\",area=\"heap\"}) / max(jvm_memory_max_bytes{job=\"inventory\",area=\"heap\"})",
+          "legendFormat": "heap used %",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Inventory heap: old gen floor rising (the leak's signature)",
+      "description": "Healthy JVM: sawtooth that always drops back to the same floor after GC. Leak: old gen (what survives GC) climbs step by step and never comes back down. Max = -Xmx256m.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "max heap"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "sum(jvm_memory_used_bytes{job=\"inventory\",area=\"heap\"})",
+          "legendFormat": "heap used (total)",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(jvm_memory_used_bytes{job=\"inventory\",area=\"heap\",id=~\".*Old Gen\"})",
+          "legendFormat": "old gen (survives GC)",
+          "refId": "B"
+        },
+        {
+          "expr": "max(jvm_memory_max_bytes{job=\"inventory\",area=\"heap\"})",
+          "legendFormat": "max heap",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Inventory GC: time spent in GC per minute, and collections per minute",
+      "description": "Near the heap limit the JVM collects ever more often to free ever less. In `crash` mode this explodes just before inventory stops answering.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "collections/min"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "60 * sum(rate(jvm_gc_pause_seconds_sum{job=\"inventory\"}[1m]))",
+          "legendFormat": "GC pause time (s/min)",
+          "refId": "A"
+        },
+        {
+          "expr": "60 * sum(rate(jvm_gc_pause_seconds_count{job=\"inventory\"}[1m]))",
+          "legendFormat": "collections/min",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Response time (avg) - inventory, checkout, frontend",
+      "description": "Log scale. Frontend and checkout sit at ~5 s by design (orders/slow = pg_sleep(5)). During `run` nothing moves: the leak is invisible to users. During `crash`, inventory stalls and checkout's 15 s read timeout kicks in.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (job) (rate(http_server_requests_seconds_sum{job=~\"inventory|checkout|frontend\",uri!~\"/actuator.*\"}[30s])) / sum by (job) (rate(http_server_requests_seconds_count{job=~\"inventory|checkout|frontend\",uri!~\"/actuator.*\"}[30s]))",
+          "legendFormat": "{{job}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "HTTP 5xx per second - propagation inventory -> checkout -> frontend",
+      "description": "In `crash` mode the failure climbs the call chain: checkout returns 502 when inventory stops answering (15 s read timeout), frontend passes it on. A hung inventory records no 5xx itself, see the scrape status panel.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "frontend 2xx/s"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "inventory 5xx/s"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "checkout 5xx/s"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "frontend 5xx/s"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "sum by (job) (rate(http_server_requests_seconds_count{job=~\"inventory|checkout|frontend\",status=~\"5..\"}[30s]))",
+          "legendFormat": "{{job}} 5xx/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(rate(http_server_requests_seconds_count{job=\"frontend\",status=~\"2..\"}[30s]))",
+          "legendFormat": "frontend 2xx/s",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Scrape status - is the service still answering?",
+      "description": "DOWN = Prometheus can no longer scrape the service. After `crash`, inventory goes DOWN: a JVM in a GC death spiral cannot even serve its own metrics (heap panels then show a gap). Recovery: `./loadtest/memleak.sh recover`.",
+      "type": "state-timeline",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "up{job=~\"frontend|checkout|orders|inventory|reporting\"}",
+          "legendFormat": "{{job}}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "Connection pools - threads awaiting a connection (contrast: stays 0)",
+      "description": "Differential diagnosis: unlike the pool-overload scenario, no pool is waiting. Same symptoms upstream, different root cause, and the pool / DB signals rule the pool out.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 5
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "hikaricp_connections_pending",
+          "legendFormat": "{{pool}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Leak scenario control (ground truth, demo-only metric)",
+      "description": "What the leak switch is actually holding (inventory_leak_retained_bytes) and whether it is on. A real application would not expose this - it is here to check the demo, not to diagnose.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus_uc3"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "leak switch (1 = on)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "stepAfter"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "inventory_leak_retained_bytes",
+          "legendFormat": "leaked bytes held",
+          "refId": "A"
+        },
+        {
+          "expr": "inventory_leak_enabled",
+          "legendFormat": "leak switch (1 = on)",
+          "refId": "B"
+        }
+      ]
+    }
+  ]
+}

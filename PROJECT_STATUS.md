@@ -1,8 +1,9 @@
 ---
 name: AFI APM Demo UC3 (dbpool)
-status: paused
-summary: Local Docker demo for AFI Use Case 3 that triggers a HikariCP connection pool overload and shows AppDynamics detecting and propagating it.
-next: Design a separate memory-leak scenario (which service leaks, how it is triggered, which AppD signal detects it) as a new scenario next to the pool overload.
+tagline: AppDynamics anomaly-detection demo environment
+status: active
+summary: Local Docker demo for AFI Use Case 3 with two independently triggerable anomalies (orders connection pool overload, inventory memory leak) that AppDynamics detects and propagates.
+next: Add the AppD side of the memory leak to appd/healthrules.md and the controller: health rule on inventory heap utilization (warn 75%, crit 85%) plus GC time, and check that Automatic Leak Detection finds the snapshot map.
 blocked_by:
 updated: 2026-12-02
 ---
@@ -15,30 +16,33 @@ Git state is computed by cc-projects. Don't write it here.
 # AFI APM Demo UC3 (dbpool)
 
 ## Current state
-Phases 1 to 3 are built and on main: 5 Spring Boot services (frontend, checkout, orders, inventory, reporting) plus PostgreSQL, with Prometheus/Grafana for the agent-free view.
-AppDynamics Java, DB (official image v26.7.0) and Machine agents (on the host) are wired in and switchable via `AGENT_ENABLED`; `stack.sh` starts and stops everything.
-Load tooling: normal/overload k6 scripts, bash fallback, combined `scenario.*`, and `baseline-24h.sh` for Anomaly Detection training.
-RUNBOOK.md (German) covers setup on a fresh VM, the overload, Phase 2 and Phase 3. The working tree has an uncommitted change setting orders `connection-timeout` to 3s.
+Phases 1 to 3 on main: 5 Spring Boot services (frontend, checkout, orders, inventory, reporting) plus PostgreSQL, Prometheus/Grafana, and AppD Java/DB/Machine agents switchable via `AGENT_ENABLED`; `stack.sh` runs it all. Orders connection-timeout is 3s.
+Branch `memory-leak-scenario` adds scenario 2: a never-evicted snapshot cache in inventory, toggled at runtime (`/api/inventory/admin/leak/*`), driven by `loadtest/memleak.sh` / `memleak.js`. Verified end to end: `run` holds the heap at ~85% with no user impact, `crash` (uncapped) ends in a GC death spiral and checkout/frontend return 502 after ~7s (checkout now has 2s connect / 15s read timeouts), `recover` restarts inventory. Pool overload unchanged (46/60 failing); the scenarios do not affect each other.
+Grafana dashboard `memory-leak.json` (8 panels: heap %, old-gen floor, GC, latency, 5xx propagation, scrape status, pool contrast, leak ground truth) is provisioned next to `pool-overload.json`. RUNBOOK.md section 10 (German) documents both.
 
 ## Next steps
-- [ ] Add a memory-leak anomaly as a separate scenario (own trigger endpoint/flag and load script), leaving the pool-overload demo untouched
-- [ ] Settle the orders connection-timeout (3s vs 10s) and keep RUNBOOK.md consistent with it
-- [ ] Full dress rehearsal on the presentation machine: start, pre-warm the baseline, confirm no swapping, run the overload (guess)
-- [ ] Confirm in the controller that the Health Rule, Policy and Action fire and that `reporting` stays green during overload (guess)
-- [ ] Delete or re-sync branch `phase3-5-service-topology` now that main contains it (guess)
+- [ ] AppD side of the leak: health rule on inventory heap utilization (warn ~75%, crit ~85%), GC time; check Automatic Leak Detection picks up the snapshot map; add to `appd/healthrules.md`
+- [ ] Commit `memory-leak-scenario`, then merge it into main once the AppD side is in place
+- [ ] Update RUNBOOK.md: orders timeout log lines still say 10000ms (now 3000ms); section 9 still calls Phase 3 a branch
+- [ ] Full dress rehearsal on the presentation machine: start, pre-warm the baseline, confirm no swapping, run both scenarios (guess)
+- [ ] Delete branch `phase3-5-service-topology` now that main contains it (guess)
 
 ## Open questions
-- Memory leak: which service carries it, and is it on main or its own branch like Phase 3 was? Heap is capped (-Xmx256m), so leak rate must be tuned to stay visible without OOM-killing mid-demo.
-- 3s or 10s connection-timeout for the live demo? 3s surfaces errors faster but caused a startup health-check blip; it was reverted once on 2026-09-14.
-- RUNBOOK.md still says "Phase 3 (Branch ...)" and tells a fresh VM to check out the phase3 branch, although main already contains Phase 3. Update?
+- Should `crash` be part of the live demo, or only `run` (early warning) with `crash` as a backup story? The cliff is abrupt (~30s from full heap to dead).
 
 ## Decisions
-- 2026-12-02: project paused; next extension is a memory-leak anomaly in a separate scenario, because the user wants a second anomaly type without touching the working pool-overload demo
+- 2026-12-02: memory-leak Grafana dashboard leads with heap % (75/85 thresholds) and the old-gen floor, and includes pool-pending and scrape-status panels, because the story is early detection before user impact plus a differential diagnosis against the pool scenario
+- 2026-12-02: checkout calls downstream services with 2s connect / 15s read timeouts (same auto-detected HTTP client, only timeouts added), because a hung inventory otherwise turned into a 20s+ hang instead of a visible 502; 15s stays above the ~8s worst case of orders under pool overload
+- 2026-12-02: leak default cap 150 MB (not 180), because at 180 MB the live heap sits at ~96% of 256 MB, too close to the GC cliff while normal traffic runs
+- 2026-12-02: two-stage leak arc (capped `run` = early warning without user impact, uncapped `crash` = impact + propagation), because the uncapped leak goes from healthy to dead in ~30s and the early-detection window is what the RFP scores
+- 2026-12-02: memory leak lives in inventory as a runtime-toggled, off-by-default snapshot cache on its own branch, because inventory is on the checkout path (propagates up) but off the orders pool path, and reporting must stay the healthy control
+- 2026-12-02: project resumed (was paused earlier the same day) to build the memory-leak scenario
+- 2026-12-02: orders connection-timeout committed at 3s (reverses the 2026-09-14 revert), because the user chose to keep it
 - 2026-10-16: baseline-24h.sh checks liveness and pauses during outages, because outage traffic was polluting the Anomaly Detection baseline
 - 2026-09-27: added stack.sh as the single start/stop/status entry point, because the stack had too many moving parts to start by hand (guess)
 - 2026-09-24: Phase 3 5-service topology (checkout + low-rate reporting control) merged into main, because it shows two-level propagation and live DB exoneration
 - 2026-09-17: AppD access key no longer passed as a JVM -D flag, because it leaked into process listings (guess)
-- 2026-09-10: orders connection-timeout shortened to 3s, because errors surfaced too slowly (reversed 2026-09-14: back to 10s; now under reconsideration in the working tree)
+- 2026-09-10: orders connection-timeout shortened to 3s, because errors surfaced too slowly (reversed 2026-09-14: back to 10s; reinstated 2026-12-02)
 - 2026-09-10: Machine Agent runs on the host, Java agents forced to its host identity, because the containerized agent did not link tiers to the host (guess)
 - 2026-09-10: use the official appdynamics/db-agent image v26.7.0, because it avoids maintaining a custom DB agent container (guess)
 - 2026-09-08: Grafana/Prometheus moved off default ports, because they clashed with other local stacks

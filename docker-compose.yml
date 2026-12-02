@@ -65,6 +65,11 @@ services:
       APPD_NODE_NAME: inventory-01
       APPD_UNIQUE_HOST_ID: afi-demo-host
       JAVA_MAX_HEAP: ${JAVA_MAX_HEAP:-256m}
+      # Memory-leak scenario (independent of the orders pool overload), off
+      # by default; normally switched at runtime by loadtest/memleak.sh.
+      LEAK_ENABLED: ${LEAK_ENABLED:-false}
+      LEAK_KB_PER_REQUEST: ${LEAK_KB_PER_REQUEST:-64}
+      LEAK_MAX_MB: ${LEAK_MAX_MB:-150}
     volumes:
       - ./agents/java-agent:/opt/appdynamics
       - ./appd/entrypoint.sh:/docker-entrypoint-appd.sh:ro

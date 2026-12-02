@@ -13,6 +13,13 @@ spring:
       pool-name: inventory-pool
       register-mbeans: true
 
+# Memory-leak scenario (SnapshotCache), off by default. Also switchable at
+# runtime via /api/inventory/admin/leak/*.
+leak:
+  enabled: ${LEAK_ENABLED:false}
+  kb-per-request: ${LEAK_KB_PER_REQUEST:64}
+  max-mb: ${LEAK_MAX_MB:150}
+
 management:
   endpoints:
     web:

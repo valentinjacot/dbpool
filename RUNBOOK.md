@@ -397,6 +397,81 @@ Kontroll-Last gegen `reporting` (Standard 3 Aufrufe/Minute, ueber
 
 Rueckfall auf die validierte 3-Service-Demo: `git checkout main`.
 
+## 10. Szenario 2: Memory Leak in `inventory`
+
+Zweites, vom Pool-Overload unabhaengiges Szenario (Branch
+`memory-leak-scenario`). Beide lassen sich einzeln ausloesen: der
+Pool-Overload ueber hohe Parallelitaet auf `orders/slow`, der Memory Leak
+ueber einen Schalter in `inventory`. Das eine beeinflusst das andere nicht
+(verifiziert: waehrend des Leaks bleibt `hikaricp_connections_pending` von
+`orders` auf 0; waehrend des Overloads waechst der Leak nicht).
+
+**Mechanik:** `inventory` hat einen "Snapshot-Cache", der bei aktivem Leak
+pro Aufruf von `/api/inventory` 64 KB ablegt und nie wieder freigibt
+(klassisches Leak-Muster: wachsende, langlebige Map). Standardmaessig aus,
+die bisherige Demo ist also unveraendert. Eine Sicherheitsgrenze
+(`LEAK_MAX_MB`, Standard 150 MB) stoppt das Wachstum, bevor die JVM
+(Heap 256 MB) kippt.
+
+Zweistufiger Ablauf:
+
+1. **Fruehwarnung (`run`):** der Leak waechst bis zur Grenze, der Heap
+   steigt auf rund 85 % und bleibt dort. Noch keine Auswirkung fuer die
+   Benutzer (Antwortzeiten unveraendert, keine Fehler). Nur das
+   Heap-Monitoring sieht das Problem. Das ist das Fenster fuer die
+   Frueherkennung.
+2. **Auswirkung (`crash`, optional):** die Grenze faellt weg. Sobald der
+   Heap voll ist, geraet `inventory` innert rund 30 s in eine GC-Todesspirale
+   (`OutOfMemoryError`, Timeouts), und der Ausfall propagiert ueber
+   `checkout` bis `frontend`. Die JVM erholt sich nicht selbst.
+
+```bash
+# Normallast parallel laufen lassen, damit der Checkout-Pfad Verkehr hat:
+docker run --rm --network host -e DURATION=15m -v "$PWD/loadtest:/scripts" grafana/k6 run /scripts/normal.js &
+
+./loadtest/memleak.sh run            # 5 req/s, 64 KB/Aufruf: Grenze nach ca. 8 min
+./loadtest/memleak.sh run 10 300     # doppelt so schnell (ca. 4 min), fuer kurze Demos
+./loadtest/memleak.sh status         # Leak-Zustand und Heap
+./loadtest/memleak.sh crash          # Stufe 2: Grenze aufheben, JVM kippt
+./loadtest/memleak.sh recover        # Cache leeren, oder Container neu starten falls haengend
+```
+
+k6-Variante: `loadtest/memleak.js` (Parameter `RATE_PER_SEC`, `DURATION`,
+`KB_PER_REQUEST`, `CRASH=true`).
+
+**Ohne AppD sichtbar machen:** Grafana-Dashboard "AFI UC3 - Memory Leak in
+inventory" (http://localhost:3001/d/afi-uc3-memory-leak, gleiche
+Grafana-Instanz wie das Pool-Dashboard, oben rechts verlinkt). Was man
+zeigt:
+
+- **Heap used %** (oben links): steigt ueber die Schwellen 75 % (orange) und
+  85 % (rot), waehrend Antwortzeiten und Fehlerrate noch unveraendert sind.
+  Das ist die Frueherkennung.
+- **Old Gen Floor** (oben rechts): was nach der GC uebrig bleibt, steigt
+  stufenweise und faellt nie mehr zurueck. Die Signatur eines Leaks.
+- **GC pro Minute**: kurz vor dem Kippen schiesst die GC-Zeit hoch (im Test
+  von rund 0,03 auf 1,3 s/min, Sammlungen von rund 8 auf 53/min).
+- **Response time** und **HTTP 5xx**: beim `crash` liefern `checkout` und
+  `frontend` 502 nach rund 7 s (Timeouts in `checkout`, siehe unten),
+  Propagation `inventory -> checkout -> frontend`.
+- **Scrape status**: `inventory` wird DOWN, eine JVM in der GC-Todesspirale
+  liefert nicht einmal mehr ihre eigenen Metriken (Luecke in den
+  Heap-Panels).
+- **Connection Pools**: bleiben bei 0 wartenden Threads. Gleiche Symptome
+  oben in der Kette wie beim Pool-Overload, aber andere Ursache. Die
+  Pool-Signale schliessen den Pool als Ursache aus.
+- **Leak scenario control**: Kontrollwert der Demo
+  (`inventory_leak_retained_bytes`), keine echte Diagnose-Metrik.
+
+**Timeouts in `checkout`:** `checkout` ruft `orders` und `inventory` mit
+Connect-Timeout 2 s und Read-Timeout 15 s auf
+(`services.connect-timeout` / `services.read-timeout` in
+`application.yml`). Ein haengender `inventory` wird so zu einem schnellen
+502 statt zu einem Haenger. Die 15 s liegen sicher ueber dem schlimmsten
+Fall von `orders/slow` beim Pool-Overload (3 s Connection-Timeout plus 5 s
+`pg_sleep`). Der Pool-Overload verhaelt sich damit unveraendert
+(verifiziert: 46 von 60 Requests mit 502, wie zuvor).
+
 ## Demo-Ablauf (Zielbild, inkl. Phase 2)
 
 1. Flow Map zeigen: `frontend -> orders -> DB`, `orders -> inventory -> DB`,

@@ -1,6 +1,8 @@
 package com.afi.checkout;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.client.ClientHttpRequestFactories;
+import org.springframework.boot.web.client.ClientHttpRequestFactorySettings;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,6 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.time.Duration;
 import java.util.Map;
 
 @RestController
@@ -22,8 +25,20 @@ public class CheckoutController {
     public CheckoutController(RestClient.Builder builder,
                                JdbcTemplate jdbcTemplate,
                                @Value("${services.orders-url}") String ordersUrl,
-                               @Value("${services.inventory-url}") String inventoryUrl) {
-        this.restClient = builder.build();
+                               @Value("${services.inventory-url}") String inventoryUrl,
+                               @Value("${services.connect-timeout:2s}") Duration connectTimeout,
+                               @Value("${services.read-timeout:15s}") Duration readTimeout) {
+        // Timeouts so a hung downstream (memory-leak crash in inventory)
+        // surfaces as a fast 502 error instead of a hang that piles up
+        // threads here and in frontend. Read timeout 15s stays safely above
+        // the ~8s worst case of orders/slow under pool overload (3s
+        // connection-timeout + 5s pg_sleep), so that demo is unchanged.
+        // Same auto-detected request factory as before, only timeouts added.
+        this.restClient = builder
+                .requestFactory(ClientHttpRequestFactories.get(ClientHttpRequestFactorySettings.DEFAULTS
+                        .withConnectTimeout(connectTimeout)
+                        .withReadTimeout(readTimeout)))
+                .build();
         this.jdbcTemplate = jdbcTemplate;
         this.ordersUrl = ordersUrl;
         this.inventoryUrl = inventoryUrl;

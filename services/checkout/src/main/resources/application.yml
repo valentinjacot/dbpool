@@ -16,6 +16,10 @@ spring:
 services:
   orders-url: http://orders:8081
   inventory-url: http://inventory:8082
+  # Downstream HTTP timeouts (CheckoutController). read-timeout must stay
+  # above the ~8s worst case of orders/slow under pool overload.
+  connect-timeout: 2s
+  read-timeout: 15s
 
 management:
   endpoints:
